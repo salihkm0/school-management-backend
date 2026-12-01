@@ -568,68 +568,103 @@ exports.getParentDashboard = async (req, res) => {
     
     // Get connected students
     const childrenConnections = parent.students || [];
-    const studentCodes = childrenConnections.map(c => c.studentCode);
+    const studentCodes = childrenConnections.map(c => c.studentCode).filter(Boolean);
     
-    // Get full student details with marks and attendance
-    const students = await Student.find({ 
-      studentCode: { $in: studentCodes },
-      academicYearId: currentYear?._id,
-      status: 'active'
-    }).populate('classId', 'name section displayName classTeacherName');
+    // Get full student details (match either studentCode or admissionNo, consistent with getMyChildren)
+    const studentQuery = {
+      $or: [
+        { studentCode: { $in: studentCodes } },
+        { admissionNo: { $in: studentCodes } }
+      ]
+    };
+    if (currentYear?._id) {
+      studentQuery.academicYearId = currentYear._id;
+    }
+
+    const students = await Student.find(studentQuery)
+      .populate('classId', 'name section displayName classTeacherName');
     
     const studentDetails = [];
     let totalChildren = 0;
     let totalAttendance = 0;
     let totalPerformance = 0;
+    let childrenWithPerformance = 0;
     
     for (const student of students) {
-      const connection = childrenConnections.find(c => c.studentCode === student.studentCode);
+      const connection = childrenConnections.find(c =>
+        c.studentCode === student.studentCode ||
+        c.studentCode === student.admissionNo ||
+        String(c.studentCode) === String(student.admissionNo)
+      );
       totalChildren++;
       
       // Get attendance summary
-      const attendanceRecords = await Attendance.find({ studentId: student._id });
+      const attendanceQuery = { studentId: student._id };
+      if (currentYear?._id) {
+        attendanceQuery.academicYearId = currentYear._id;
+      }
+      const attendanceRecords = await Attendance.find(attendanceQuery);
       let attendancePercentage = 0;
       if (attendanceRecords.length > 0) {
         let totalPresent = 0;
         let totalDays = 0;
         for (const record of attendanceRecords) {
-          totalPresent += record.presentDays;
-          totalDays += record.totalWorkingDays;
+          totalPresent += record.presentDays || 0;
+          totalDays += record.totalWorkingDays || 0;
         }
         attendancePercentage = totalDays > 0 ? (totalPresent / totalDays) * 100 : 0;
       }
       totalAttendance += attendancePercentage;
       
-      // Get performance summary (latest exam results)
-      const latestResults = await ExamResult.find({ 
-        studentId: student._id, 
-        isPublished: true 
-      })
-        .sort({ createdAt: -1 })
-        .limit(1);
-      
+      // Get performance summary from Mark model (primary) or ExamResult fallback
       let performanceGrade = 'N/A';
       let performancePercentage = 0;
       
-      if (latestResults.length > 0) {
-        performancePercentage = latestResults[0].percentage || 0;
-        performanceGrade = latestResults[0].grade || getGrade(performancePercentage);
+      const markQuery = {
+        studentId: student._id,
+        status: 'published'
+      };
+      if (currentYear?._id) {
+        markQuery.academicYearId = currentYear._id;
+      }
+      const publishedMarks = await Mark.find(markQuery)
+        .sort({ createdAt: -1 })
+        .limit(1);
+
+      if (publishedMarks.length > 0) {
+        performancePercentage = publishedMarks[0].percentage || 0;
+        performanceGrade = publishedMarks[0].grade || getGrade(performancePercentage);
         totalPerformance += performancePercentage;
+        childrenWithPerformance++;
+      } else {
+        const latestResults = await ExamResult.find({ 
+          studentId: student._id, 
+          isPublished: true 
+        })
+          .sort({ createdAt: -1 })
+          .limit(1);
+        
+        if (latestResults.length > 0) {
+          performancePercentage = latestResults[0].percentage || 0;
+          performanceGrade = latestResults[0].grade || getGrade(performancePercentage);
+          totalPerformance += performancePercentage;
+          childrenWithPerformance++;
+        }
       }
       
       // Get upcoming exams for student's class
       const upcomingExams = await Exam.find({
-        classIds: student.classId,
+        classIds: student.classId?._id || student.classId,
         startDate: { $gte: new Date() },
         isActive: true
       })
-        .select('name examType startDate endDate')
+        .select('name displayName examType startDate endDate')
         .sort({ startDate: 1 })
         .limit(5);
       
       // Get recent notifications for this student
       const notifications = await Notification.find({
-        userId: parent.userId,
+        userId,
         'data.studentId': student._id.toString()
       })
         .sort({ createdAt: -1 })
@@ -642,7 +677,7 @@ exports.getParentDashboard = async (req, res) => {
         studentCode: student.studentCode,
         admissionNo: student.admissionNo,
         rollNumber: student.rollNumber || '-',
-        className: student.classId?.displayName || `${student.className || ''} ${student.division || ''}`.trim(),
+        className: student.classId?.displayName || (student.classId ? `${student.classId.name} ${student.classId.section || ''}`.trim() : `${student.className || ''} ${student.division || ''}`.trim()),
         classId: student.classId,
         relation: connection?.relation || 'guardian',
         photoUrl: student.photoUrl,

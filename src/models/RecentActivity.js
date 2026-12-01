@@ -221,6 +221,8 @@ const RecentActivitySchema = new mongoose.Schema({
 
 // Indexes for efficient queries
 RecentActivitySchema.index({ createdAt: -1 });
+// TTL index to automatically purge activities older than 90 days (3 months)
+RecentActivitySchema.index({ createdAt: 1 }, { expireAfterSeconds: 90 * 24 * 60 * 60 });
 RecentActivitySchema.index({ performedBy: 1, createdAt: -1 });
 RecentActivitySchema.index({ entityType: 1, entityId: 1 });
 RecentActivitySchema.index({ activityType: 1, createdAt: -1 });

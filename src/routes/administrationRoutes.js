@@ -16,7 +16,9 @@ const {
   createUser,
   updateUser,
   getSystemMetrics,
-  getDailyActiveUsers
+  getDailyActiveUsers,
+  getLogRetentionInfo,
+  cleanupSystemLogs
 } = require('../controllers/administrationController');
 
 // All administration routes are protected and restricted to 'administration' role
@@ -26,6 +28,8 @@ router.use(authorize('administration'));
 // System Monitoring
 router.get('/system/health', getSystemHealth);
 router.get('/system/logs', getSystemLogs);
+router.get('/system/logs/retention', getLogRetentionInfo);
+router.post('/system/logs/cleanup', cleanupSystemLogs);
 
 // User management routes
 router.get('/users', protect, authorize('administration'), getAllUsers);

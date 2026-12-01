@@ -12,6 +12,7 @@ const SystemMetric = require('../models/SystemMetric');
 const cache = require('../config/cache');
 const { getConnectedUsers } = require('../config/socket');
 const admin = require('firebase-admin');
+const logRetentionService = require('../services/logRetentionService');
 
 exports.getSystemHealth = async (req, res) => {
   try {
@@ -548,5 +549,39 @@ exports.getMaintenanceMode = async (req, res) => {
   } catch (error) {
     console.error('Get Maintenance Mode Error:', error);
     res.status(500).json({ message: 'Error fetching maintenance mode status' });
+  }
+};
+
+/**
+ * Get log retention policy and metrics
+ * GET /api/administration/system/logs/retention
+ */
+exports.getLogRetentionInfo = async (req, res) => {
+  try {
+    const daysToKeep = parseInt(req.query.daysToKeep, 10) || 90;
+    const status = await logRetentionService.getRetentionStatus(daysToKeep);
+    res.json({ success: true, ...status });
+  } catch (error) {
+    console.error('Get Log Retention Info Error:', error);
+    res.status(500).json({ success: false, message: 'Error retrieving log retention info', error: error.message });
+  }
+};
+
+/**
+ * Trigger manual cleanup of logs older than specified days (default: 90 days / 3 months)
+ * POST /api/administration/system/logs/cleanup
+ */
+exports.cleanupSystemLogs = async (req, res) => {
+  try {
+    const daysToKeep = parseInt(req.body.daysToKeep, 10) || 90;
+    const result = await logRetentionService.runFullCleanup(daysToKeep);
+    res.json({
+      success: true,
+      message: `Successfully cleaned up logs older than ${daysToKeep} days (3 months)`,
+      result
+    });
+  } catch (error) {
+    console.error('Manual Log Cleanup Error:', error);
+    res.status(500).json({ success: false, message: 'Error cleaning up old logs', error: error.message });
   }
 };

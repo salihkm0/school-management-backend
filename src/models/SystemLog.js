@@ -15,7 +15,8 @@ const SystemLogSchema = new mongoose.Schema({
   },
   timestamp: {
     type: Date,
-    default: Date.now
+    default: Date.now,
+    expires: '90d' // Automatically delete logs older than 90 days (3 months)
   }
 });
 

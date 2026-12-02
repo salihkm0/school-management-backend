@@ -304,8 +304,8 @@ exports.getAttendanceByStudent = async (req, res) => {
     if (academicYearId) {
       query.academicYearId = academicYearId;
     } else if (student.academicYearId) {
-      // Otherwise use student's current academic year
-      query.academicYearId = student.academicYearId;
+      // Otherwise use student's current academic year (handle populated AcademicYear object)
+      query.academicYearId = student.academicYearId._id || student.academicYearId;
     }
 
     const attendance = await Attendance.find(query)

@@ -1242,8 +1242,35 @@ exports.getOutsourceRecords = async (req, res) => {
     }
 
     const marks = await Mark.find(marksQuery)
-      .select('studentId examId totalMarks totalMaxMarks percentage grade subjects.theoryScore subjects.ceScore subjects.ceMarks subjects.practicalScore subjects.totalScore subjects.maxMarks subjects.theoryMaxMarks subjects.ceMaxMarks')
+      .select('studentId examId totalMarks totalMaxMarks percentage grade subjects.subjectName subjects.subjectCode subjects.theoryScore subjects.ceScore subjects.ceMarks subjects.practicalScore subjects.totalScore subjects.maxMarks subjects.theoryMaxMarks subjects.ceMaxMarks')
       .lean();
+
+    // Helper: Skip non-scholastic subjects (Work Education, Art Education, Drawing) in outsource calculations
+    const isExcludedOutsourceSubject = (subj) => {
+      const rawName = (subj?.subjectName || '').toLowerCase();
+      const rawCode = (subj?.subjectCode || '').toLowerCase();
+      const name = rawName.replace(/[^a-z0-9]/g, ' ').replace(/\s+/g, ' ').trim();
+      const code = rawCode.replace(/[^a-z0-9]/g, ' ').replace(/\s+/g, ' ').trim();
+
+      if (
+        name.includes('work education') ||
+        name.includes('work exp') ||
+        name.includes('work experience') ||
+        name === 'we' || name === 'wed' ||
+        code === 'we' || code === 'wed'
+      ) return true;
+
+      if (
+        name.includes('drawing') ||
+        name.includes('art education') ||
+        name.includes('art culture') ||
+        name.includes('art and culture') ||
+        name === 'art' || name === 'ae' || name === 'draw' ||
+        code === 'draw' || code === 'ae' || code === 'art'
+      ) return true;
+
+      return false;
+    };
 
     // Map marks by studentId -> examId
     const marksByStudent = {};
@@ -1267,6 +1294,10 @@ exports.getOutsourceRecords = async (req, res) => {
         let computedTotalMax = 0;
 
         for (const subj of m.subjects) {
+          if (isExcludedOutsourceSubject(subj)) {
+            continue;
+          }
+
           const th = Number(subj.theoryScore) || 0;
           const ce = Number(subj.ceScore || subj.ceMarks) || 0;
           const practical = Number(subj.practicalScore) || 0;
@@ -1285,14 +1316,12 @@ exports.getOutsourceRecords = async (req, res) => {
         teScore = computedTe;
         teMax = computedTeMax > 0 ? computedTeMax : computedTotalMax;
         ceScore = computedCe;
-        if (!totalMax || totalMax === 0) {
-          totalScore = computedTotal;
-          totalMax = computedTotalMax;
-        }
+        totalScore = computedTotal;
+        totalMax = computedTotalMax;
       }
 
       const tePct = teMax > 0 ? (teScore / teMax) * 100 : null;
-      const totPct = totalMax > 0 ? (totalScore / totalMax) * 100 : (m.percentage || null);
+      const totPct = totalMax > 0 ? (totalScore / totalMax) * 100 : null;
 
       marksByStudent[sId][eId] = {
         examId: eId,
@@ -1305,7 +1334,7 @@ exports.getOutsourceRecords = async (req, res) => {
         totalMax,
         totalPercentage: totPct !== null ? Number(totPct.toFixed(1)) : null,
         totalGrade: calculateGradeFromPercentage(totPct),
-        grade: m.grade || calculateGradeFromPercentage(totPct)
+        grade: calculateGradeFromPercentage(totPct)
       };
     }
 

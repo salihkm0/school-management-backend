@@ -1,11 +1,11 @@
 const express = require('express');
 const router = express.Router();
-const { protect } = require('../middleware/auth');
+const { protect, authorize } = require('../middleware/auth');
 const searchController = require('../controllers/searchController');
 
 // All search routes are protected
 router.use(protect);
 
-router.get('/', searchController.globalSearch);
+router.get('/', authorize('admin', 'staff', 'administration'), searchController.globalSearch);
 
 module.exports = router;

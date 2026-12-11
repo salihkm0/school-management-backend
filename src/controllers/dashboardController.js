@@ -584,6 +584,21 @@ exports.getParentDashboard = async (req, res) => {
     const students = await Student.find(studentQuery)
       .populate('classId', 'name section displayName classTeacherName');
     
+    // Pre-fetch published exams for current academic year so marks with exam published status are included
+    // even if individual Mark.status is still 'reviewed'/'submitted'
+    const publishedExamQuery = {
+      $or: [
+        { overallStatus: 'published' },
+        { resultsPublished: true },
+        { isPublished: true }
+      ]
+    };
+    if (currentYear?._id) {
+      publishedExamQuery.academicYearId = currentYear._id;
+    }
+    const publishedExamsList = await Exam.find(publishedExamQuery).select('_id').lean();
+    const publishedExamIds = publishedExamsList.map(e => e._id);
+
     const studentDetails = [];
     let totalChildren = 0;
     let totalAttendance = 0;
@@ -620,20 +635,32 @@ exports.getParentDashboard = async (req, res) => {
       let performanceGrade = 'N/A';
       let performancePercentage = 0;
       
-      const markQuery = {
+      const markFilter = {
         studentId: student._id,
-        status: 'published'
+        $or: [
+          { status: 'published' },
+          ...(publishedExamIds.length > 0 ? [{ examId: { $in: publishedExamIds } }] : [])
+        ]
       };
       if (currentYear?._id) {
-        markQuery.academicYearId = currentYear._id;
+        markFilter.academicYearId = currentYear._id;
       }
-      const publishedMarks = await Mark.find(markQuery)
+      const publishedMarks = await Mark.find(markFilter)
         .sort({ createdAt: -1 })
         .limit(1);
 
       if (publishedMarks.length > 0) {
-        performancePercentage = publishedMarks[0].percentage || 0;
-        performanceGrade = publishedMarks[0].grade || getGrade(performancePercentage);
+        const latestMark = publishedMarks[0];
+        let pct = latestMark.percentage || 0;
+        if (!pct && latestMark.subjects && latestMark.subjects.length > 0) {
+          const tot = latestMark.subjects.reduce((s, subj) => s + (subj.totalScore || 0), 0);
+          const max = latestMark.subjects.reduce((s, subj) => s + (subj.maxMarks || 0), 0);
+          pct = max > 0 ? (tot / max) * 100 : 0;
+        } else if (!pct && latestMark.totalMaxMarks > 0) {
+          pct = ((latestMark.totalMarks || 0) / latestMark.totalMaxMarks) * 100;
+        }
+        performancePercentage = pct;
+        performanceGrade = getGrade(performancePercentage);
         totalPerformance += performancePercentage;
         childrenWithPerformance++;
       } else {

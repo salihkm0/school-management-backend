@@ -450,20 +450,44 @@ exports.getMyChildren = async (req, res) => {
         recentExams: [],
         subjectWisePerformance: {},
         trend: 'stable',
-        grade: 'F',
+        grade: 'N/A',
         totalMarks: 0,
         totalMaxMarks: 0
       };
       
       try {
-        // Get all marksheets for this student (published or finalized)
+        // Get all marksheets for this student where either the marksheet or its exam is published
+        const { Exam } = require('../models/Exam');
+        const publishedExams = await Exam.find({
+          academicYearId: currentYear._id,
+          $or: [
+            { overallStatus: 'published' },
+            { resultsPublished: true },
+            { isPublished: true }
+          ]
+        }).select('_id').lean();
+        const publishedExamIds = publishedExams.map(e => e._id);
+
         const marksheets = await Mark.find({
           studentId: student._id,
           academicYearId: currentYear._id,
-          status: 'published'
+          $or: [
+            { status: 'published' },
+            ...(publishedExamIds.length > 0 ? [{ examId: { $in: publishedExamIds } }] : [])
+          ]
         }).populate('examId', 'displayName examType term startDate');
         
         if (marksheets.length > 0) {
+          // Ensure percentage is computed if not already stored on Mark doc
+          for (const mark of marksheets) {
+            if ((!mark.percentage || mark.percentage === 0) && mark.subjects && mark.subjects.length > 0) {
+              const tot = mark.subjects.reduce((s, subj) => s + (subj.totalScore || 0), 0);
+              const max = mark.subjects.reduce((s, subj) => s + (subj.maxMarks || 0), 0);
+              mark.totalMarks = tot;
+              mark.totalMaxMarks = max;
+              mark.percentage = max > 0 ? (tot / max) * 100 : 0;
+            }
+          }
           // Calculate overall average across all exams
           const totalPercentage = marksheets.reduce((sum, mark) => sum + (mark.percentage || 0), 0);
           examPerformance.overallPercentage = totalPercentage / marksheets.length;

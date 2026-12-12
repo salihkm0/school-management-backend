@@ -3,6 +3,8 @@ const Notification = require('../models/Notification');
 const User = require('../models/User');
 const Student = require('../models/Student');
 const Class = require('../models/Class');
+const Staff = require('../models/Staff');
+const AcademicYear = require('../models/AcademicYear');
 const { broadcastToUser, broadcastToClass, broadcastToRole } = require('../config/socket');
 const fcmService = require('../services/fcmService');
 const { getParentUsersByClass, getParentUsersByStudent } = require('../utils/parentResolver');
@@ -81,6 +83,15 @@ exports.unregisterFcmToken = async (req, res) => {
 
 // ==================== NOTIFICATION CRUD ROUTES ====================
 
+const PARENT_EXCLUDED_TITLES = [
+  'Subject Information Updated',
+  'Subject Deactivation Notice',
+  'New Subject Added',
+  'New Subjects Added',
+  'Class Information Updated',
+  'Class Deactivation Notice'
+];
+
 // @desc    Get user's notifications
 // @route   GET /api/notifications
 // @access  Private
@@ -90,21 +101,67 @@ exports.getUserNotifications = async (req, res) => {
     
     const query = { userId: req.user.id };
     if (unreadOnly === 'true') query.isRead = false;
+    const todayIso = new Date().toISOString().split('T')[0];
+    const notExpiredFilter = {
+      $or: [
+        { 'data.expiresAt': { $exists: false } },
+        { 'data.expiresAt': null },
+        { 'data.expiresAt': '' },
+        { 'data.expiresAt': { $gte: todayIso } }
+      ]
+    };
+    query.$and = [notExpiredFilter];
+    if (req.user?.role === 'parent') {
+      query.title = { $nin: PARENT_EXCLUDED_TITLES };
+    }
     
     const notifications = await Notification.find(query)
       .sort({ createdAt: -1 })
       .skip((page - 1) * limit)
-      .limit(parseInt(limit));
+      .limit(parseInt(limit))
+      .populate('senderId', 'name fullName email role')
+      .lean();
+
+    // Enrich sender details (e.g., Staff role / class teacher)
+    const senderIds = notifications.map(n => n.senderId?._id).filter(Boolean);
+    const senderStaffList = senderIds.length > 0
+      ? await Staff.find({ userId: { $in: senderIds } }).select('userId name role isClassTeacher email').lean()
+      : [];
+    const senderStaffMap = new Map(senderStaffList.map(s => [s.userId.toString(), s]));
+
+    const enrichedNotifications = notifications.map(n => {
+      const sid = n.senderId?._id?.toString();
+      const staff = sid ? senderStaffMap.get(sid) : null;
+      return {
+        ...n,
+        senderDetails: n.senderId ? {
+          name: staff?.name || n.senderId?.name || n.senderId?.fullName || n.data?.from || 'Admin',
+          email: staff?.email || n.senderId?.email || '',
+          role: n.senderId?.role || 'admin',
+          staffRole: staff?.role || null
+        } : {
+          name: n.data?.from || 'System',
+          email: '',
+          role: 'system',
+          staffRole: null
+        }
+      };
+    });
     
     const total = await Notification.countDocuments(query);
-    const unreadCount = await Notification.countDocuments({ 
+    const unreadQuery = { 
       userId: req.user.id, 
-      isRead: false 
-    });
+      isRead: false,
+      $and: [notExpiredFilter]
+    };
+    if (req.user?.role === 'parent') {
+      unreadQuery.title = { $nin: PARENT_EXCLUDED_TITLES };
+    }
+    const unreadCount = await Notification.countDocuments(unreadQuery);
     
     res.json({
       success: true,
-      data: notifications,
+      data: enrichedNotifications,
       unreadCount,
       pagination: {
         page: parseInt(page),
@@ -132,13 +189,41 @@ exports.getSentNotifications = async (req, res) => {
       .sort({ createdAt: -1 })
       .skip((page - 1) * limit)
       .limit(parseInt(limit))
-      .populate('userId', 'fullName role');
+      .populate('userId', 'name fullName email phone role')
+      .lean();
+
+    // Enrich staff details where recipient is staff
+    const staffUserIds = notifications
+      .map(n => n.userId?._id)
+      .filter(Boolean);
+    const staffList = staffUserIds.length > 0
+      ? await Staff.find({ userId: { $in: staffUserIds } })
+          .select('userId name role isClassTeacher contact email')
+          .lean()
+      : [];
+    const staffByUserId = new Map(staffList.map(s => [s.userId.toString(), s]));
+
+    const enrichedNotifications = notifications.map(n => {
+      const uid = n.userId?._id?.toString();
+      const staff = uid ? staffByUserId.get(uid) : null;
+      return {
+        ...n,
+        recipientDetails: {
+          name: staff?.name || n.userId?.name || n.userId?.fullName || 'User',
+          email: staff?.email || n.userId?.email || '',
+          phone: staff?.contact || n.userId?.phone || '',
+          role: n.userId?.role || 'unknown',
+          staffRole: staff?.role || null,
+          isClassTeacher: Boolean(staff?.isClassTeacher)
+        }
+      };
+    });
     
     const total = await Notification.countDocuments(query);
     
     res.json({
       success: true,
-      data: notifications,
+      data: enrichedNotifications,
       pagination: {
         page: parseInt(page),
         limit: parseInt(limit),
@@ -772,5 +857,393 @@ exports.sendTestPush = async (req, res) => {
       success: false,
       message: error.message
     });
+  }
+};
+
+// ==================== STAFF GROUP NOTIFICATIONS ====================
+
+async function resolveStaffGroupRecipients(group) {
+  const recipientMap = new Map();
+
+  if (group === 'class_teachers') {
+    const currentYear = await AcademicYear.findOne({ isCurrent: true }).select('_id').lean();
+    const classQuery = { isActive: true, classTeacherId: { $ne: null } };
+    if (currentYear?._id) {
+      classQuery.academicYearId = currentYear._id;
+    }
+
+    const classes = await Class.find(classQuery)
+      .select('name section displayName classTeacherId')
+      .populate('classTeacherId', 'name email contact role userId isActive')
+      .lean();
+
+    for (const cls of classes) {
+      const ct = cls.classTeacherId;
+      if (!ct || !ct.userId || ct.isActive === false) continue;
+      const uid = ct.userId.toString();
+      const classLabel = cls.displayName || `${cls.name} ${cls.section || ''}`.trim();
+
+      if (!recipientMap.has(uid)) {
+        recipientMap.set(uid, {
+          _id: uid,
+          name: ct.name,
+          email: ct.email || '',
+          phone: ct.contact || '',
+          role: ct.role || 'teacher',
+          classes: [classLabel]
+        });
+      } else {
+        const existing = recipientMap.get(uid);
+        if (!existing.classes.includes(classLabel)) {
+          existing.classes.push(classLabel);
+        }
+      }
+    }
+
+    // Also include staff flagged as isClassTeacher if not already in map
+    const flaggedClassTeachers = await Staff.find({
+      isClassTeacher: true,
+      isActive: { $ne: false },
+      userId: { $ne: null }
+    }).select('name email contact role userId').lean();
+
+    for (const st of flaggedClassTeachers) {
+      const uid = st.userId.toString();
+      if (!recipientMap.has(uid)) {
+        recipientMap.set(uid, {
+          _id: uid,
+          name: st.name,
+          email: st.email || '',
+          phone: st.contact || '',
+          role: st.role || 'teacher',
+          classes: []
+        });
+      }
+    }
+  } else if (group === 'teachers') {
+    const teachers = await Staff.find({
+      role: 'teacher',
+      isActive: { $ne: false },
+      userId: { $ne: null }
+    }).select('name email contact role userId').lean();
+
+    for (const t of teachers) {
+      const uid = t.userId.toString();
+      if (!recipientMap.has(uid)) {
+        recipientMap.set(uid, {
+          _id: uid,
+          name: t.name,
+          email: t.email || '',
+          phone: t.contact || '',
+          role: t.role || 'teacher',
+          classes: []
+        });
+      }
+    }
+  } else if (group === 'all_staff') {
+    const staffDocs = await Staff.find({
+      isActive: { $ne: false },
+      userId: { $ne: null }
+    }).select('name email contact role userId').lean();
+
+    for (const s of staffDocs) {
+      const uid = s.userId.toString();
+      if (!recipientMap.has(uid)) {
+        recipientMap.set(uid, {
+          _id: uid,
+          name: s.name,
+          email: s.email || '',
+          phone: s.contact || '',
+          role: s.role || 'staff',
+          classes: []
+        });
+      }
+    }
+
+    // Include any active User with role='staff' who might not have a Staff document linked
+    const staffUsers = await User.find({ role: 'staff', isActive: true })
+      .select('name email phone role')
+      .lean();
+
+    for (const u of staffUsers) {
+      const uid = u._id.toString();
+      if (!recipientMap.has(uid)) {
+        recipientMap.set(uid, {
+          _id: uid,
+          name: u.name,
+          email: u.email || '',
+          phone: u.phone || '',
+          role: u.role || 'staff',
+          classes: []
+        });
+      }
+    }
+  }
+
+  return Array.from(recipientMap.values()).sort((a, b) =>
+    (a.name || '').localeCompare(b.name || '')
+  );
+}
+
+// @desc    Get recipients for a staff group (class_teachers, teachers, all_staff)
+// @route   GET /api/notifications/staff-recipients
+// @access  Private/Admin
+exports.getStaffRecipients = async (req, res) => {
+  try {
+    const { group } = req.query;
+    if (!['class_teachers', 'teachers', 'all_staff'].includes(group)) {
+      return res.status(400).json({ success: false, message: 'Invalid staff group' });
+    }
+
+    const recipients = await resolveStaffGroupRecipients(group);
+    res.json({
+      success: true,
+      group,
+      count: recipients.length,
+      data: recipients
+    });
+  } catch (error) {
+    console.error('Error getting staff recipients:', error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// @desc    Send notification to a staff group (class_teachers, teachers, all_staff)
+// @route   POST /api/notifications/staff-group
+// @access  Private/Admin
+exports.sendToStaffGroup = async (req, res) => {
+  try {
+    const { group, userIds, title, message, type, data } = req.body;
+
+    if (!['class_teachers', 'teachers', 'all_staff'].includes(group)) {
+      return res.status(400).json({ success: false, message: 'Invalid staff group' });
+    }
+
+    let targetUserIds = [];
+    if (Array.isArray(userIds) && userIds.length > 0) {
+      targetUserIds = [...new Set(userIds.filter(Boolean).map(id => id.toString()))];
+    } else {
+      const recipients = await resolveStaffGroupRecipients(group);
+      targetUserIds = recipients.map(r => r._id);
+    }
+
+    if (targetUserIds.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'No active recipients found for the selected group'
+      });
+    }
+
+    const notifications = [];
+    for (const userId of targetUserIds) {
+      const notification = await Notification.create({
+        senderId: req.user.id,
+        userId,
+        title,
+        message,
+        type: type || 'info',
+        data: { ...data, targetGroup: group }
+      });
+      notifications.push(notification);
+
+      broadcastToUser(userId, 'notification', {
+        id: notification._id,
+        _id: notification._id,
+        userId,
+        title,
+        message,
+        type: type || 'info',
+        data: notification.data,
+        timestamp: notification.createdAt,
+        createdAt: notification.createdAt,
+        read: false,
+        isRead: false
+      });
+
+      await fcmService.sendToUser(userId, title, message, {
+        notificationId: notification._id.toString(),
+        targetGroup: group,
+        type: type || 'info'
+      });
+    }
+
+    const groupLabels = {
+      class_teachers: 'Class Teachers',
+      teachers: 'Teachers',
+      all_staff: 'All Staff'
+    };
+
+    res.json({
+      success: true,
+      message: `Notification sent to ${notifications.length} ${groupLabels[group]}`,
+      count: notifications.length
+    });
+  } catch (error) {
+    console.error('Error sending to staff group:', error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// ==================== STANDARD PARENTS & ATTACHMENT ====================
+
+async function resolveStandardParents(standard) {
+  const currentYear = await AcademicYear.findOne({ isCurrent: true }).select('_id').lean();
+  const classQuery = { name: String(standard).trim(), isActive: true };
+  if (currentYear?._id) {
+    classQuery.academicYearId = currentYear._id;
+  }
+
+  const classes = await Class.find(classQuery).select('_id name section displayName').lean();
+  const parentMap = new Map();
+
+  for (const cls of classes) {
+    const parentUsers = await getParentUsersByClass(cls._id);
+    const classLabel = cls.displayName || `${cls.name} ${cls.section || ''}`.trim();
+    for (const p of parentUsers) {
+      const uid = (p._id || p.id)?.toString();
+      if (!uid) continue;
+      if (!parentMap.has(uid)) {
+        parentMap.set(uid, {
+          ...p,
+          _id: uid,
+          classes: [classLabel]
+        });
+      } else {
+        const existing = parentMap.get(uid);
+        if (!existing.classes.includes(classLabel)) {
+          existing.classes.push(classLabel);
+        }
+        if (p.studentNames) {
+          existing.studentNames = [...new Set([...(existing.studentNames || []), ...p.studentNames])];
+        }
+      }
+    }
+  }
+
+  return Array.from(parentMap.values()).sort((a, b) =>
+    (a.name || '').localeCompare(b.name || '')
+  );
+}
+
+// @desc    Get parents for an entire standard (e.g. 8, 9, 10)
+// @route   GET /api/notifications/standard-parents
+// @access  Private/Admin/Staff
+exports.getStandardParents = async (req, res) => {
+  try {
+    const { standard } = req.query;
+    if (!standard) {
+      return res.status(400).json({ success: false, message: 'Standard is required' });
+    }
+    const parents = await resolveStandardParents(standard);
+    res.json({
+      success: true,
+      standard,
+      count: parents.length,
+      data: parents
+    });
+  } catch (error) {
+    console.error('Error getting standard parents:', error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// @desc    Send notification to all parents of a standard
+// @route   POST /api/notifications/standard
+// @access  Private/Admin/Staff
+exports.sendToStandard = async (req, res) => {
+  try {
+    const { standard, userIds, title, message, type, data } = req.body;
+    if (!standard) {
+      return res.status(400).json({ success: false, message: 'Standard is required' });
+    }
+
+    let targetUserIds = [];
+    if (Array.isArray(userIds) && userIds.length > 0) {
+      targetUserIds = [...new Set(userIds.filter(Boolean).map(id => id.toString()))];
+    } else {
+      const parents = await resolveStandardParents(standard);
+      targetUserIds = parents.map(p => p._id);
+    }
+
+    if (targetUserIds.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: `No active parents found for Standard ${standard}`
+      });
+    }
+
+    const enrichedData = {
+      ...data,
+      targetGroup: 'standard_parents',
+      standardName: `Standard ${standard}`
+    };
+
+    const notifications = [];
+    for (const userId of targetUserIds) {
+      const notification = await Notification.create({
+        senderId: req.user.id,
+        userId,
+        title,
+        message,
+        type: type || 'info',
+        data: enrichedData
+      });
+      notifications.push(notification);
+
+      broadcastToUser(userId, 'notification', {
+        id: notification._id,
+        _id: notification._id,
+        userId,
+        title,
+        message,
+        type: type || 'info',
+        data: notification.data,
+        timestamp: notification.createdAt,
+        createdAt: notification.createdAt,
+        read: false,
+        isRead: false
+      });
+
+      await fcmService.sendToUser(userId, title, message, {
+        notificationId: notification._id.toString(),
+        targetGroup: 'standard_parents',
+        standard: String(standard),
+        type: type || 'info'
+      });
+    }
+
+    res.json({
+      success: true,
+      message: `Notification sent to ${notifications.length} parents in Standard ${standard}`,
+      count: notifications.length
+    });
+  } catch (error) {
+    console.error('Error sending to standard:', error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// @desc    Upload circular/attachment for notification
+// @route   POST /api/notifications/upload-attachment
+// @access  Private/Admin/Staff
+exports.uploadNotificationAttachment = async (req, res) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ success: false, message: 'No file uploaded' });
+    }
+    const relativePath = `/uploads/documents/${req.file.filename}`;
+    res.json({
+      success: true,
+      data: {
+        url: relativePath,
+        filename: req.file.filename,
+        originalName: req.file.originalname,
+        mimeType: req.file.mimetype,
+        size: req.file.size
+      }
+    });
+  } catch (error) {
+    console.error('Error uploading notification attachment:', error);
+    res.status(500).json({ success: false, message: error.message });
   }
 };

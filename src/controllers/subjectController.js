@@ -9,24 +9,32 @@ const Notification = require('../models/Notification');
 const SubjectClassTemplate = require('../models/SubjectClassTemplate');
 const { broadcastToRole, broadcastToUser } = require('../config/socket');
 
-// Helper to send subject notification
+// Helper to send subject notification (teachers/staff only — not parents)
 async function sendSubjectNotification(subjectId, subjectName, title, message, type, data) {
-  const classes = await Class.find({ subjects: subjectId });
+  const classes = await Class.find({ subjects: subjectId }).populate('classTeacherId', 'userId');
   const userIds = [];
   
   for (const classItem of classes) {
-    const students = await Student.find({ classId: classItem._id }).select('parentIds');
-    const parentIds = [...new Set(students.flatMap(s => s.parentIds))];
-    userIds.push(...parentIds);
-    if (classItem.classTeacherId) userIds.push(classItem.classTeacherId);
+    if (classItem.classTeacherId?.userId) {
+      userIds.push(classItem.classTeacherId.userId);
+    }
+    if (Array.isArray(classItem.subjectTeachers)) {
+      const teacherIds = classItem.subjectTeachers
+        .filter(st => st.subjectId?.toString() === subjectId.toString() && st.teacherId)
+        .map(st => st.teacherId);
+      if (teacherIds.length > 0) {
+        const staffDocs = await Staff.find({ _id: { $in: teacherIds } }).select('userId');
+        staffDocs.forEach(s => { if (s.userId) userIds.push(s.userId); });
+      }
+    }
   }
   
-  const teachers = await Staff.find({ 'assignedSubjects.subjectId': subjectId });
+  const teachers = await Staff.find({ 'assignedSubjects.subjectId': subjectId }).select('userId');
   for (const teacher of teachers) {
     if (teacher.userId) userIds.push(teacher.userId);
   }
   
-  const uniqueUserIds = [...new Set(userIds.map(id => id.toString()))];
+  const uniqueUserIds = [...new Set(userIds.filter(Boolean).map(id => id.toString()))];
   
   for (const userId of uniqueUserIds) {
     const notification = await Notification.create({
@@ -49,18 +57,23 @@ async function sendSubjectNotification(subjectId, subjectName, title, message, t
   }
 }
 
-// Helper to send class notification (for subject assignment)
+// Helper to send class subject-assignment notification (teachers/staff only — not parents)
 async function sendClassNotification(classId, title, message, type, data) {
   try {
-    const students = await Student.find({ classId }).select('parentIds');
-    const parentIds = [...new Set(students.flatMap(s => s.parentIds))];
-    
-    const classItem = await Class.findById(classId);
-    if (classItem && classItem.classTeacherId) {
-      parentIds.push(classItem.classTeacherId);
+    const userIds = [];
+    const classItem = await Class.findById(classId).populate('classTeacherId', 'userId');
+    if (classItem?.classTeacherId?.userId) {
+      userIds.push(classItem.classTeacherId.userId);
     }
+
+    if (data?.subjectId) {
+      const teachers = await Staff.find({ 'assignedSubjects.subjectId': data.subjectId }).select('userId');
+      teachers.forEach(t => { if (t.userId) userIds.push(t.userId); });
+    }
+
+    const uniqueUserIds = [...new Set(userIds.filter(Boolean).map(id => id.toString()))];
     
-    for (const userId of parentIds) {
+    for (const userId of uniqueUserIds) {
       const notification = await Notification.create({
         userId,
         title,

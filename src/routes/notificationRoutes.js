@@ -44,6 +44,7 @@
 const express = require('express');
 const router = express.Router();
 const { protect, authorize } = require('../middleware/auth');
+const { uploadSingle } = require('../middleware/upload');
 const {
   sendToUser,
   sendToClass,
@@ -60,7 +61,12 @@ const {
   deleteNotification,
   registerFcmToken,
   unregisterFcmToken,
-  sendTestPush
+  sendTestPush,
+  getStaffRecipients,
+  sendToStaffGroup,
+  getStandardParents,
+  sendToStandard,
+  uploadNotificationAttachment
 } = require('../controllers/notificationController');
 
 // FCM Token routes
@@ -85,6 +91,15 @@ router.post('/bulk', protect, authorize('admin', 'staff'), sendBulk);
 router.post('/exam', protect, authorize('admin', 'staff'), sendExamNotification);
 router.post('/attendance', protect, authorize('admin', 'staff'), sendAttendanceNotification);
 router.post('/duty', protect, authorize('admin', 'staff'), sendDutyNotification);
+
+// Staff group notifications (Class Teachers, Teachers, All Staff)
+router.get('/staff-recipients', protect, authorize('admin', 'staff'), getStaffRecipients);
+router.post('/staff-group', protect, authorize('admin', 'staff'), sendToStaffGroup);
+
+// Standard-wise parent notifications & circular attachment upload
+router.get('/standard-parents', protect, authorize('admin', 'staff'), getStandardParents);
+router.post('/standard', protect, authorize('admin', 'staff'), sendToStandard);
+router.post('/upload-attachment', protect, authorize('admin', 'staff'), uploadSingle('document'), uploadNotificationAttachment);
 
 router.post('/test-push', protect, authorize('admin'), sendTestPush);
 

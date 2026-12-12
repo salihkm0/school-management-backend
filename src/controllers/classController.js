@@ -74,20 +74,32 @@ async function getClassDisplayName(classItem) {
   return baseName;
 }
 
-async function sendClassNotification(classId, title, message, type, data) {
+async function sendClassNotification(classId, title, message, type, data, { includeParents = true } = {}) {
   try {
-    const students = await Student.find({ classId }).select('parentIds');
-    const parentIds = [...new Set(students.flatMap(s => s.parentIds))];
-    
-    const classItem = await Class.findById(classId);
-    if (classItem && classItem.classTeacherId) {
-      if (classItem.classTeacherId.userId) {
-        parentIds.push(classItem.classTeacherId.userId);
-      }
+    const recipientIds = [];
+
+    if (includeParents) {
+      const students = await Student.find({ classId }).select('parentIds');
+      const parentIds = students.flatMap(s => s.parentIds || []);
+      recipientIds.push(...parentIds);
     }
     
-    for (const userId of parentIds) {
-      if (!userId) continue;
+    const classItem = await Class.findById(classId).populate('classTeacherId', 'userId');
+    if (classItem?.classTeacherId?.userId) {
+      recipientIds.push(classItem.classTeacherId.userId);
+    }
+
+    if (!includeParents && Array.isArray(classItem?.subjectTeachers)) {
+      const teacherStaffIds = classItem.subjectTeachers.map(st => st.teacherId).filter(Boolean);
+      if (teacherStaffIds.length > 0) {
+        const staffDocs = await Staff.find({ _id: { $in: teacherStaffIds } }).select('userId');
+        staffDocs.forEach(s => { if (s.userId) recipientIds.push(s.userId); });
+      }
+    }
+
+    const uniqueRecipientIds = [...new Set(recipientIds.filter(Boolean).map(id => id.toString()))];
+    
+    for (const userId of uniqueRecipientIds) {
       const notification = await Notification.create({
         userId,
         title,
@@ -96,7 +108,7 @@ async function sendClassNotification(classId, title, message, type, data) {
         data: { ...data, classId }
       });
       
-      broadcastToUser(userId.toString(), 'notification', {
+      broadcastToUser(userId, 'notification', {
         id: notification._id,
         title,
         message,
@@ -388,7 +400,8 @@ exports.updateClass = async (req, res) => {
       'Class Information Updated',
       `Updates have been made to your class: ${displayName}`,
       'info',
-      { updates: Object.keys(req.body) }
+      { updates: Object.keys(req.body) },
+      { includeParents: false }
     );
 
     res.json({
@@ -444,7 +457,8 @@ exports.deleteClass = async (req, res) => {
       'Class Deactivation Notice',
       `Your class ${displayName} is being deactivated.`,
       'warning',
-      { deactivated: true }
+      { deactivated: true },
+      { includeParents: false }
     );
 
     if (transferToClassId) {
@@ -782,7 +796,8 @@ exports.addSubjects = async (req, res) => {
       'New Subjects Added',
       `${subjectIds.length} new subject(s) have been added to your curriculum`,
       'info',
-      { subjectCount: subjectIds.length }
+      { subjectCount: subjectIds.length },
+      { includeParents: false }
     );
 
     res.json({

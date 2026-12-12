@@ -740,8 +740,31 @@ exports.getParentDashboard = async (req, res) => {
       status: 'none'
     };
     
+    const excludedParentNotificationTitles = [
+      'Subject Information Updated',
+      'Subject Deactivation Notice',
+      'New Subject Added',
+      'New Subjects Added',
+      'Class Information Updated',
+      'Class Deactivation Notice'
+    ];
+
+    const todayIso = new Date().toISOString().split('T')[0];
+    const notExpiredFilter = {
+      $or: [
+        { 'data.expiresAt': { $exists: false } },
+        { 'data.expiresAt': null },
+        { 'data.expiresAt': '' },
+        { 'data.expiresAt': { $gte: todayIso } }
+      ]
+    };
+
     // Recent Notifications for parent
-    const recentNotifications = await Notification.find({ userId: parent.userId })
+    const recentNotifications = await Notification.find({
+      userId,
+      title: { $nin: excludedParentNotificationTitles },
+      $and: [notExpiredFilter]
+    })
       .sort({ createdAt: -1 })
       .limit(10);
     
@@ -759,8 +782,10 @@ exports.getParentDashboard = async (req, res) => {
     
     // School Announcements
     const announcements = await Notification.find({ 
-      userId: parent.userId,
+      userId,
       type: { $in: ['announcement', 'info'] },
+      title: { $nin: excludedParentNotificationTitles },
+      $and: [notExpiredFilter],
       createdAt: { $gte: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) }
     })
       .sort({ createdAt: -1 })

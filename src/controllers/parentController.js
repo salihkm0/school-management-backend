@@ -299,7 +299,7 @@ exports.getMyParentProfile = async (req, res) => {
 exports.getParentProfile = async (req, res) => {
   try {
     const parent = await Parent.findById(req.params.id)
-      .populate('userId', 'email phone photoUrl isActive');
+      .populate('userId', 'email phone photoUrl isActive lastLogin lastActive');
     
     if (!parent) {
       return res.status(404).json({ message: 'Parent not found' });
@@ -754,7 +754,7 @@ exports.getParents = async (req, res) => {
     }
     
     const parents = await Parent.find(query)
-      .populate('userId', 'email isActive lastLogin')
+      .populate('userId', 'email isActive lastLogin lastActive')
       .skip((page - 1) * limit)
       .limit(parseInt(limit))
       .sort({ createdAt: -1 });

@@ -62,6 +62,10 @@ const UserSchema = new mongoose.Schema({
     type: Date,
     default: null
   },
+  lastActive: {
+    type: Date,
+    default: null
+  },
   resetPasswordToken: String,
   resetPasswordExpire: Date,
   refreshToken: String,

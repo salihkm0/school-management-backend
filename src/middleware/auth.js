@@ -31,6 +31,13 @@ const protect = async (req, res, next) => {
       return res.status(401).json({ message: 'Account disabled' });
     }
 
+    // Track last active timestamp (throttled to once every 5 minutes)
+    const now = new Date();
+    if (!user.lastActive || (now - new Date(user.lastActive)) > 5 * 60 * 1000) {
+      user.lastActive = now;
+      User.updateOne({ _id: user._id }, { $set: { lastActive: now } }).catch(() => {});
+    }
+
     req.user = user;
     next();
   } catch (error) {
@@ -78,6 +85,13 @@ const verifyRefreshToken = async (req, res, next) => {
 
     if (user.refreshTokenExpire && new Date() > user.refreshTokenExpire) {
       return res.status(401).json({ message: 'Refresh token expired' });
+    }
+
+    // Track last active timestamp (throttled to once every 5 minutes)
+    const now = new Date();
+    if (!user.lastActive || (now - new Date(user.lastActive)) > 5 * 60 * 1000) {
+      user.lastActive = now;
+      User.updateOne({ _id: user._id }, { $set: { lastActive: now } }).catch(() => {});
     }
 
     req.user = user;

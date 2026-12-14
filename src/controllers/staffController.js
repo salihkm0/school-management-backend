@@ -58,7 +58,7 @@ exports.getStaff = async (req, res) => {
     }
 
     const staff = await Staff.find(query)
-      .populate("userId", "email name phone")
+      .populate("userId", "email name phone lastLogin lastActive isActive")
       .skip((page - 1) * limit)
       .limit(parseInt(limit))
       .sort({ name: 1 });
@@ -83,7 +83,7 @@ exports.getStaff = async (req, res) => {
 exports.getStaffMember = async (req, res) => {
   try {
     const staff = await Staff.findById(req.params.id)
-      .populate("userId", "email name phone photoUrl");
+      .populate("userId", "email name phone photoUrl lastLogin lastActive isActive");
 
     if (!staff) {
       return res.status(404).json({ message: "Staff not found" });
@@ -240,13 +240,16 @@ exports.updateStaff = async (req, res) => {
       return res.status(404).json({ message: "Staff not found" });
     }
 
-    if (req.body.name || req.body.contact || req.body.email || req.body.password) {
+    if (req.body.name || req.body.contact || req.body.email || req.body.password || typeof req.body.isActive === 'boolean') {
       const userToUpdate = await User.findById(staff.userId);
       if (userToUpdate) {
         if (req.body.name) userToUpdate.name = req.body.name;
         if (req.body.contact) userToUpdate.phone = req.body.contact;
         if (req.body.email) userToUpdate.email = req.body.email;
-        if (req.body.password) userToUpdate.password = req.body.password;
+        if (typeof req.body.isActive === 'boolean') userToUpdate.isActive = req.body.isActive;
+        if (req.body.password && typeof req.body.password === 'string' && req.body.password.trim().length >= 6) {
+          userToUpdate.password = req.body.password.trim();
+        }
         await userToUpdate.save();
       }
     }
